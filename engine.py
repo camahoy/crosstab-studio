@@ -1073,65 +1073,118 @@ def _insert_para_after(ref_para, text='', bold=False, size_pt=None, color=None):
     return fake
 
 
+_RE_SKIPPED  = re.compile(r'^\s*skipp?ed?\s*$', re.I)
+_RE_MEAN     = re.compile(r'^\s*(mean|average)\b', re.I)
+_RE_FOOTNOTE = re.compile(r'\s*\(\d+\)\s*')
+_RE_NET_TAG  = re.compile(r'(\s*\(net\)\s*)', re.I)
+
+
 def _write_word_table(doc, insert_after_para, question_wording,
-                      col_names, base_vals, answers, values):
+                      col_names, base_vals, answers, values, net_start=None):
+
+    # ── Filter rows and clean labels ─────────────────────────────────
+    clean_answers, clean_values = [], []
+    adj_net_start = net_start if net_start is not None else len(answers)
+    removed_before_net = 0
+    for i, (ans, vals) in enumerate(zip(answers, values)):
+        if _RE_SKIPPED.match(ans) or _RE_MEAN.match(ans):
+            if i < (net_start or len(answers)):
+                removed_before_net += 1
+            continue
+        clean_answers.append(_RE_FOOTNOTE.sub(' ', ans).strip())
+        clean_values.append(vals)
+    if net_start is not None:
+        adj_net_start = net_start - removed_before_net
+    answers, values, net_start = clean_answers, clean_values, adj_net_start
 
     q_para = _insert_para_after(insert_after_para, question_wording,
                                  bold=False, size_pt=10, color=RGBColor(0, 0, 0))
     spacer = _insert_para_after(q_para)
 
     n_cols = len(col_names)
-    # Total text width = 6.5" at 1440 dxa/inch = 9360; match Iran topline (9429)
-    TOTAL_W = 9429
-    LABEL_W = 2520
-    data_w  = (TOTAL_W - LABEL_W) // max(n_cols, 1)
-    # Column widths: [label_col, data_col×n_cols]
+    LABEL_W    = 2520
+    PORTRAIT_W = 9429
+    MIN_DATA_W = 900
+    ideal_data_w = (PORTRAIT_W - LABEL_W) // max(n_cols, 1)
+    data_w  = max(MIN_DATA_W, ideal_data_w)
+    TOTAL_W = LABEL_W + data_w * n_cols
     col_widths = [str(LABEL_W)] + [str(data_w)] * n_cols
 
     tbl_el = OxmlElement('w:tbl')
     spacer._element.addnext(tbl_el)
 
-    # tblPr — TableGrid style for proper cell borders
     tblPr = OxmlElement('w:tblPr')
     tblStyle = OxmlElement('w:tblStyle'); tblStyle.set(qn('w:val'), 'TableGrid'); tblPr.append(tblStyle)
     tblW = OxmlElement('w:tblW'); tblW.set(qn('w:w'), str(TOTAL_W)); tblW.set(qn('w:type'), 'dxa'); tblPr.append(tblW)
     tblLayout = OxmlElement('w:tblLayout'); tblLayout.set(qn('w:type'), 'fixed'); tblPr.append(tblLayout)
     tbl_el.append(tblPr)
 
-    # tblGrid
     tblGrid = OxmlElement('w:tblGrid')
     for w in col_widths:
         gc = OxmlElement('w:gridCol'); gc.set(qn('w:w'), w); tblGrid.append(gc)
     tbl_el.append(tblGrid)
 
-    def make_cell(text, col_w, bold=False, center=True):
-        tc = OxmlElement('w:tc')
+    def _make_tcPr(col_w, top_border=False):
         tcPr = OxmlElement('w:tcPr')
         tcW = OxmlElement('w:tcW'); tcW.set(qn('w:w'), col_w); tcW.set(qn('w:type'), 'dxa')
         tcPr.append(tcW)
-        tc.append(tcPr)
-        p = OxmlElement('w:p')
+        if top_border:
+            tcBorders = OxmlElement('w:tcBorders')
+            top = OxmlElement('w:top')
+            top.set(qn('w:val'), 'single'); top.set(qn('w:sz'), '8')
+            top.set(qn('w:space'), '0'); top.set(qn('w:color'), 'auto')
+            tcBorders.append(top); tcPr.append(tcBorders)
+        return tcPr
+
+    def _make_pPr(center=True):
         pPr = OxmlElement('w:pPr')
         if center:
             jc = OxmlElement('w:jc'); jc.set(qn('w:val'), 'center'); pPr.append(jc)
         sp = OxmlElement('w:spacing'); sp.set(qn('w:after'), '0'); pPr.append(sp)
-        p.append(pPr)
+        return pPr
+
+    def make_cell(text, col_w, bold=False, center=True, top_border=False):
+        tc = OxmlElement('w:tc')
+        tc.append(_make_tcPr(col_w, top_border))
+        p = OxmlElement('w:p')
+        p.append(_make_pPr(center))
         if text:
             r = OxmlElement('w:r')
             rPr = OxmlElement('w:rPr')
             if bold:
                 b = OxmlElement('w:b'); rPr.append(b)
             r.append(rPr)
-            t = OxmlElement('w:t')
-            t.text = str(text)
+            t = OxmlElement('w:t'); t.text = str(text)
             if str(text).startswith(' ') or str(text).endswith(' '):
                 t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
-            r.append(t)
-            p.append(r)
+            r.append(t); p.append(r)
         tc.append(p)
         return tc
 
-    # Header row: empty first cell, bold col names
+    def make_label_cell(text, col_w, top_border=False):
+        """Label cell: splits '(net)' into an italic run."""
+        tc = OxmlElement('w:tc')
+        tc.append(_make_tcPr(col_w, top_border))
+        p = OxmlElement('w:p')
+        p.append(_make_pPr(center=False))
+        parts = _RE_NET_TAG.split(text)
+        for part in parts:
+            if not part:
+                continue
+            r = OxmlElement('w:r')
+            rPr = OxmlElement('w:rPr')
+            if _RE_NET_TAG.fullmatch(part):
+                i_el = OxmlElement('w:i'); rPr.append(i_el)
+                iCs  = OxmlElement('w:iCs'); rPr.append(iCs)
+            r.append(rPr)
+            t = OxmlElement('w:t'); t.text = part
+            if part.startswith(' ') or part.endswith(' '):
+                t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+            r.append(t); p.append(r)
+        tc.append(p)
+        return tc
+
+    # Header row
     hdr_tr = OxmlElement('w:tr')
     hdr_tr.append(make_cell('', col_widths[0], bold=False, center=True))
     for ci, name in enumerate(col_names):
@@ -1141,13 +1194,16 @@ def _write_word_table(doc, insert_after_para, question_wording,
     tbl_el.append(hdr_tr)
 
     # Data rows
+    has_net_sep = net_start is not None and 0 < net_start < len(answers)
     for ri, answer in enumerate(answers):
+        is_first_net = has_net_sep and ri == net_start
         data_tr = OxmlElement('w:tr')
-        data_tr.append(make_cell(answer, col_widths[0], bold=False, center=False))
+        data_tr.append(make_label_cell(answer, col_widths[0], top_border=is_first_net))
         row_vals = values[ri] if ri < len(values) else []
         for ci in range(n_cols):
             v = row_vals[ci] if ci < len(row_vals) else None
-            data_tr.append(make_cell(_fmt_pct(v), col_widths[ci + 1], center=True))
+            data_tr.append(make_cell(_fmt_pct(v), col_widths[ci + 1],
+                                     center=True, top_border=is_first_net))
         tbl_el.append(data_tr)
 
     return tbl_el
@@ -1312,7 +1368,8 @@ def generate_word(selections, files, profile_name, col_indices, col_names,
                              if len(files) > 1 else p['wording'])
                     tbl_el = _write_word_table(doc, insert_after, title,
                                                col_names, p['base_vals'],
-                                               p['answers'], p['values'])
+                                               p['answers'], p['values'],
+                                               net_start=p.get('net_start'))
                     spacer_el = OxmlElement('w:p')
                     tbl_el.addnext(spacer_el)
                     insert_after = DocxPara(spacer_el, insert_after._parent)
