@@ -1081,10 +1081,12 @@ def _write_word_table(doc, insert_after_para, question_wording,
     spacer = _insert_para_after(q_para)
 
     n_cols = len(col_names)
-    # Total text width = 6.5" at 1440 dxa/inch = 9360; match Iran topline (9429)
-    TOTAL_W = 9429
-    LABEL_W = 2520
-    data_w  = (TOTAL_W - LABEL_W) // max(n_cols, 1)
+    LABEL_W  = 2520                                        # 1.75" label column
+    PORTRAIT_W = 9429                                      # 6.5" usable in portrait
+    MIN_DATA_W = 900                                       # 0.625" minimum — fits "27%", headers wrap
+    ideal_data_w = (PORTRAIT_W - LABEL_W) // max(n_cols, 1)
+    data_w  = max(MIN_DATA_W, ideal_data_w)
+    TOTAL_W = LABEL_W + data_w * n_cols
     # Column widths: [label_col, data_col×n_cols]
     col_widths = [str(LABEL_W)] + [str(data_w)] * n_cols
 
